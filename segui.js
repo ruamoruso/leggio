@@ -38,25 +38,36 @@ export class Attacchi {
   }
 }
 
-// Segue la posizione: a ogni attacco sceglie, fra i prossimi accordi, quello che somiglia di più a quanto sentito.
-// Saltare accordi costa un po' (legature, note non suonate); dopo l'ultimo accordo si riparte dall'inizio (strofa dopo).
+// Segue la posizione: tiene un punteggio per ogni accordo (Viterbi a memoria corta) così una nota sbagliata non basta
+// a far scappare avanti. Saltare accordi costa un po' (legature, note non suonate); dopo l'ultimo si riparte (strofa dopo).
 export class Inseguitore {
-  constructor(eventi, { avanti = 5, soglia = 0.55 } = {}) {
+  constructor(eventi, { avanti = 5, soglia = 0.55, memoria = 0.9 } = {}) {
     this.n = eventi.length; this.mod = eventi.map(e => modello(e.note));
-    this.avanti = avanti; this.soglia = soglia;
-    this.pos = -1; this.strofa = 0;
+    this.avanti = avanti; this.soglia = soglia; this.memoria = memoria;
+    this.strofa = 0; this.vai(-1);
   }
   attacco(c) {
-    let best = -1, bs = -Infinity;
-    for (let k = this.pos < 0 ? 1 : 0; k <= this.avanti; k++) {
-      const j = (this.pos + k) % this.n;
-      const s = dot(c, this.mod[j]) - 0.05 * Math.max(0, k - 1) - (k === 0 ? 0.04 : 0);
-      if (s > bs) { bs = s; best = j; }
+    const n = this.n, p = this.punti, sim = this.mod.map(m => dot(c, m));
+    let vicino = 0;
+    for (let k = 0; k <= this.avanti; k++) vicino = Math.max(vicino, sim[(this.pos + k + n) % n]);
+    if (vicino < this.soglia) return this.pos; // non somiglia a niente: ignoro (rumore, nota sbagliata)
+    const nuovi = new Float64Array(n);
+    let best = 0;
+    for (let j = 0; j < n; j++) {
+      let m = -Infinity;
+      for (let k = 0; k <= this.avanti; k++) m = Math.max(m, p[(j - k + n) % n] - (k === 0 ? 0.04 : 0.05 * (k - 1)));
+      nuovi[j] = this.memoria * m + sim[j];
+      if (nuovi[j] > nuovi[best]) best = j;
     }
-    if (bs < this.soglia) return this.pos; // non somiglia a niente: ignoro (rumore, nota sbagliata)
-    if (best < this.pos) this.strofa++;
+    this.punti = nuovi;
+    if (this.pos >= 0 && best < this.pos - n / 2) this.strofa++;
     this.pos = best;
     return best;
   }
-  vai(j) { this.pos = j; }
+  // j = -1: prima del primo accordo
+  vai(j) {
+    this.pos = j;
+    this.punti = new Float64Array(this.n).fill(-Infinity);
+    this.punti[(j + this.n) % this.n] = 0;
+  }
 }

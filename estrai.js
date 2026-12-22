@@ -1,12 +1,15 @@
-// Estrae le note da PDF impaginati con Sibelius (font musicale Opus): le note sono
-// caratteri con coordinate esatte, quindi niente OMR. Gira in Node e nel browser.
+// Estrae le note da PDF di spartiti impaginati al computer: le note sono caratteri di un font musicale
+// con coordinate esatte, quindi niente OMR. Due codifiche: quella "classica" (Sibelius/Opus, Finale/Maestro)
+// e quella standard SMuFL (MuseScore, Bravura, Leland…). Gira in Node e nel browser.
 
 const NOMI = ['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si'];
 const SEMITONI = [0, 2, 4, 5, 7, 9, 11];
-const TESTE = new Set(['œ', '˙', 'w']); // nera, bianca, semibreve
-const ALTERAZIONI = { '#': 1, b: -1, n: 0 };
+const FONT_MUSICA = /Opus|Maestro|Sonata|Petrucci|MScore|Bravura|Leland|Emmentaler|Gonville|Finale/i;
+const TESTE = new Set(['œ', '˙', 'w', '\uE0A4', '\uE0A3', '\uE0A2']); // nera, bianca, semibreve
+const ALTERAZIONI = { '#': 1, b: -1, n: 0, '\uE262': 1, '\uE260': -1, '\uE261': 0, '\uE263': 2, '\uE264': -2 };
 // riferimento della chiave = la riga su cui "siede" il glifo: Sol4 per la chiave di violino, Fa3 per quella di basso
-const CHIAVI = { '&': 4 * 7 + 4, '?': 3 * 7 + 3 };
+const SOL = 4 * 7 + 4, FA = 3 * 7 + 3;
+const CHIAVI = { '&': SOL, '?': FA, '\uE050': SOL, '\uE062': FA };
 
 const mul = (m, n) => [
   m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3],
@@ -67,19 +70,24 @@ export function analizza(pagine) {
   const eventi = [];
   let battuta = 1, nSistema = 0;
   pagine.forEach(({ glifi, linee }, ip) => {
-    const musica = glifi.filter(g => /Opus/.test(g.f));
-    const sp = (musica.find(g => CHIAVI[g.c])?.s ?? 17) / 4; // spazio tra le righe del pentagramma
+    const sp = (glifi.find(g => FONT_MUSICA.test(g.f) && CHIAVI[g.c])?.s ?? 17) / 4; // spazio tra le righe del pentagramma
+    const musica = glifi.filter(g => FONT_MUSICA.test(g.f) && g.s > sp * 3); // senza le note piccole (abbellimenti)
 
     // pentagrammi dalle chiavi; centro = riga centrale (Si4 / Re3)
     const penta = musica.filter(g => CHIAVI[g.c] !== undefined)
-      .map(g => ({ ref: CHIAVI[g.c], yRef: g.y, x: g.x, centro: g.y + (g.c === '&' ? sp : -sp) }));
+      .map(g => ({ ref: CHIAVI[g.c], yRef: g.y, x: g.x, centro: g.y + (CHIAVI[g.c] === SOL ? sp : -sp) }));
     const quale = y => penta.reduce((b, p) => Math.abs(p.centro - y) < Math.abs(b.centro - y) ? p : b);
     const gradino = (p, y) => p.ref + Math.round((y - p.yRef) / (sp / 2));
 
-    // sistemi = parentesi graffe/quadre (° in alto, ¢ in basso); pentagramma isolato = sistema a sé
-    const graffe = musica.filter(g => g.c === '°').map(t => ({ top: t.y, bot: musica.find(b => b.c === '¢' && Math.abs(b.x - t.x) < 1 && b.y < t.y)?.y ?? t.y }));
-    for (const p of penta) p.sis = graffe.find(s => p.yRef <= s.top + sp && p.yRef >= s.bot - sp) ?? { top: p.centro + 2 * sp, bot: p.centro - 2 * sp };
-    const sistemi = [...new Set(penta.map(p => p.sis))].sort((a, b) => b.top - a.top);
+    // sistemi: pentagrammi uniti dalla linea verticale a sinistra della chiave; pentagramma isolato = sistema a sé
+    penta.sort((a, b) => b.centro - a.centro);
+    const sistemi = [];
+    penta.forEach((p, i) => {
+      const su = penta[i - 1];
+      const unito = su && linee.some(l => l.x < Math.min(p.x, su.x) && l.y1 <= p.centro + 2 * sp + 0.5 && l.y2 >= su.centro - 2 * sp - 0.5);
+      if (unito) { p.sis = su.sis; p.sis.bot = p.centro - 2 * sp; }
+      else sistemi.push(p.sis = { top: p.centro + 2 * sp, bot: p.centro - 2 * sp });
+    });
 
     // armatura: alterazioni subito dopo la chiave
     for (const p of penta) {
@@ -90,14 +98,15 @@ export function analizza(pagine) {
 
     const teste = musica.filter(g => TESTE.has(g.c)).map(g => {
       const p = quale(g.y);
-      return { x: g.x, y: g.y, p, d: gradino(p, g.y), stanghette: [] };
+      return { x: g.x, y: g.y, w: g.w, p, d: gradino(p, g.y) };
     });
+    // stanghetta = linea verticale che copre tutto il pentagramma, dopo la chiave, senza una testa attaccata (i gambi ce l'hanno)
+    const gambo = l => teste.some(t => t.x > l.x - t.w - 1 && t.x < l.x + 1 && t.y > l.y1 - sp && t.y < l.y2 + sp);
+    const stanghetta = (l, p) => l.x > p.x && l.y1 <= p.centro - 2 * sp + 0.5 && l.y2 >= p.centro + 2 * sp - 0.5 && !gambo(l);
 
     for (const sis of sistemi) {
       const pen = penta.filter(p => p.sis === sis);
-      const stanghette = [...new Set(linee
-        .filter(l => Math.abs(l.y2 - l.y1 - 4 * sp) < 0.5 && pen.some(p => Math.abs((l.y1 + l.y2) / 2 - p.centro) < 0.5))
-        .map(l => Math.round(l.x)))].sort((a, b) => a - b);
+      const stanghette = [...new Set(linee.filter(l => pen.some(p => stanghetta(l, p))).map(l => Math.round(l.x)))].sort((a, b) => a - b);
       const qui = teste.filter(t => pen.includes(t.p)).sort((a, b) => a.x - b.x);
       if (!qui.length) continue;
       // estensione orizzontale della riga: dalla graffa/chiave all'ultima stanghetta
@@ -120,7 +129,7 @@ export function analizza(pagine) {
       // ponytail: soglie fisse in spazi di pentagramma, tarate su corali a quattro voci; legature di valore non riconosciute (la nota legata conta come nuovo attacco)
       const gruppi = [];
       for (const t of qui) {
-        const g = gruppi.find(g => g.some(u => Math.abs(u.x - t.x) < sp * 0.6 || (u.p === t.p && Math.abs(u.y - t.y) <= sp * 0.6 && Math.abs(u.x - t.x) < 2 * sp)));
+        const g = gruppi.find(g => g.some(u => Math.abs(u.x - t.x) < sp * 0.6 || (u.p === t.p && Math.abs(u.y - t.y) <= sp * 0.6 && Math.abs(u.x - t.x) <= t.w * 1.1)));
         g ? g.push(t) : gruppi.push([t]);
       }
       for (const g of gruppi) {

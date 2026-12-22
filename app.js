@@ -7,47 +7,126 @@ pdfjs.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.js';
 const $ = s => document.querySelector(s);
 const ui = {
   file: $('#file'), numero: $('#numero'), vai: $('#vai'), ascolta: $('#ascolta'), ascoltaTesto: $('#ascolta-testo'),
-  puntino: $('#puntino'), stato: $('#stato'), sens: $('#sens'), avviso: $('#avviso'), fogli: $('#fogli'), vuoto: $('#vuoto'),
-  meno: $('#meno'), piu: $('#piu'),
+  puntino: $('#puntino'), stato: $('#stato'), sens: $('#sens'), avviso: $('#avviso'), fogli: $('#fogli'),
+  meno: $('#meno'), piu: $('#piu'), spartiti: $('#spartiti'), pannello: $('#pannello'), elenco: $('#elenco'), nessuno: $('#nessuno'),
 };
 
-let doc = null, brano = null, segui = null, audio = null, corrente = -1, disegno = 0;
+let doc = null, nome = '', daSalvare = null, brano = null, segui = null, audio = null, corrente = -1, disegno = 0;
 
 // ---------- avvisi e stato ----------
-function avviso(testo, { errore = false, azione, fai } = {}) {
+// azioni: [{ testo, fai, primario }]
+function avviso(testo, { errore = false, azioni = [] } = {}) {
   ui.avviso.hidden = !testo;
   ui.avviso.className = errore ? 'errore' : '';
   ui.avviso.querySelector('p').textContent = testo ?? '';
-  const b = ui.avviso.querySelector('button');
-  b.hidden = !azione; b.textContent = azione ?? ''; b.onclick = fai;
+  ui.avviso.querySelector('span').replaceChildren(...azioni.map(a => {
+    const b = document.createElement('button');
+    b.textContent = a.testo; b.onclick = a.fai; if (a.primario) b.className = 'primario';
+    return b;
+  }));
 }
 function stato() {
   if (!brano) return;
   const e = brano.eventi[corrente];
-  ui.stato.innerHTML = `<strong>Brano ${brano.n}</strong> · strofa ${segui.strofa + 1}` + (e ? ` · battuta ${e.battuta}` : ' · tocca una battuta per partire da lì');
+  const titolo = brano.n ? `Brano ${brano.n}` : nome;
+  ui.stato.innerHTML = '';
+  const t = document.createElement('strong'); t.textContent = titolo;
+  ui.stato.append(t, ` · strofa ${segui.strofa + 1}` + (e ? ` · battuta ${e.battuta}` : ' · tocca una battuta per partire da lì'));
 }
 
-// ---------- PDF e ricerca del brano ----------
+// ---------- spartiti salvati sul telefono (IndexedDB) ----------
+const archivio = new Promise((ok, ko) => {
+  const r = indexedDB.open('leggio', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('pdf', { keyPath: 'nome' });
+  r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error);
+});
+async function arch(modo, fn) {
+  const d = await archivio;
+  return new Promise((ok, ko) => {
+    const t = d.transaction('pdf', modo), r = fn(t.objectStore('pdf'));
+    t.oncomplete = () => ok(r.result); t.onerror = () => ko(t.error); t.onabort = () => ko(t.error);
+  });
+}
+
+async function mostraPannello(si = true) {
+  ui.pannello.hidden = !si;
+  if (!si) return;
+  let salvati = [];
+  try { salvati = await arch('readonly', st => st.getAll()); }
+  catch { ui.nessuno.textContent = 'Su questo browser non posso salvare gli spartiti. Puoi comunque aprirli dal telefono.'; }
+  salvati.sort((a, b) => b.quando - a.quando);
+  ui.nessuno.hidden = salvati.length > 0;
+  ui.elenco.replaceChildren(...salvati.map(x => {
+    const li = document.createElement('li');
+    const apri = document.createElement('button'), via = document.createElement('button');
+    apri.className = 'apri'; apri.textContent = x.nome;
+    apri.onclick = () => apriPdf(new Uint8Array(x.dati), x.nome, true);
+    via.className = 'elimina'; via.textContent = 'Elimina'; via.setAttribute('aria-label', `Elimina ${x.nome}`);
+    via.onclick = async () => {
+      if (!confirm(`Eliminare «${x.nome}» da questo telefono?`)) return;
+      await arch('readwrite', st => st.delete(x.nome));
+      mostraPannello();
+    };
+    li.append(apri, via);
+    return li;
+  }));
+}
+ui.spartiti.onclick = () => mostraPannello(ui.pannello.hidden || !doc);
+
+async function salva() {
+  const { dati, nome: n } = daSalvare;
+  daSalvare = null;
+  try {
+    await arch('readwrite', st => st.put({ nome: n, dati: dati.buffer, quando: Date.now() }));
+    navigator.storage?.persist?.();
+    avviso(`Salvato. La prossima volta lo trovi in Spartiti.`);
+    setTimeout(() => avviso(null), 3000);
+  } catch {
+    avviso('Non sono riuscito a salvarlo: forse il telefono non ha spazio. Puoi continuare a usarlo lo stesso.', { errore: true, azioni: [{ testo: 'Ok', fai: () => avviso(null) }] });
+  }
+}
+function chiediSeSalvare() {
+  if (!daSalvare) return;
+  avviso(`Vuoi tenere «${daSalvare.nome}» salvato su questo telefono?`, { azioni: [
+    { testo: 'Salva', fai: salva, primario: true },
+    { testo: 'No', fai: () => { daSalvare = null; avviso(null); } },
+  ] });
+}
+
+// ---------- apertura del PDF ----------
 ui.file.onchange = async () => {
   const f = ui.file.files[0];
-  if (!f) return;
+  ui.file.value = '';
+  if (f) apriPdf(new Uint8Array(await f.arrayBuffer()), f.name.replace(/\.pdf$/i, ''), false);
+};
+
+// ponytail: fino a 8 pagine = un brano solo; oltre = raccolta con i brani numerati
+const PAGINE_BRANO_UNICO = 8;
+
+async function apriPdf(dati, n, giaSalvato) {
   avviso('Apro il PDF…');
   try {
-    doc = await pdfjs.getDocument({ data: new Uint8Array(await f.arrayBuffer()), fontExtraProperties: true }).promise;
+    doc = await pdfjs.getDocument({ data: dati.slice(), fontExtraProperties: true }).promise;
   } catch {
     doc = null;
     return avviso('Non riesco ad aprire questo file. Dev\'essere un PDF: prova a scaricarlo di nuovo.', { errore: true });
   }
+  nome = n;
+  daSalvare = null;
+  if (!giaSalvato) {
+    try { if (!(await arch('readonly', st => st.getKey(n)))) daSalvare = { dati, nome: n }; } catch { /* archivio non disponibile */ }
+  }
   numeri.clear();
-  ui.numero.disabled = ui.vai.disabled = false;
-  ui.stato.textContent = `${f.name} · ${doc.numPages} pagine`;
-  avviso(null);
-  ui.vuoto.querySelector('h1').textContent = 'Quale brano?';
-  ui.vuoto.querySelector('p').textContent = 'Scrivi il numero in alto e tocca Vai.';
-  ui.vuoto.querySelector('.btn').hidden = true;
+  mostraPannello(false);
+  const unico = doc.numPages <= PAGINE_BRANO_UNICO;
+  ui.numero.disabled = ui.vai.disabled = unico;
+  ui.numero.placeholder = unico ? '—' : 'n°';
+  if (unico) { ui.numero.value = ''; return apriBrano(); }
+  ui.stato.textContent = `${n} · ${doc.numPages} pagine`;
+  avviso('Raccolta di brani: scrivi il numero in alto e tocca Vai.');
   ui.numero.value ||= localStorage.ultimoBrano ?? '';
   ui.numero.focus();
-};
+}
 
 // numero del brano che comincia a pagina p (il numero grande in alto a sinistra), o null
 const numeri = new Map();
@@ -78,14 +157,17 @@ async function trovaBrano(n) {
 }
 
 async function apriBrano() {
-  const n = parseInt(ui.numero.value, 10);
-  if (!doc || !n) return ui.numero.focus();
+  if (!doc) return;
+  const unico = doc.numPages <= PAGINE_BRANO_UNICO;
+  const n = unico ? null : parseInt(ui.numero.value, 10);
+  if (!unico && !n) return ui.numero.focus();
+  const cosa = n ? `il brano ${n}` : `«${nome}»`;
   ui.vai.disabled = true;
-  avviso(`Cerco il brano ${n}…`);
+  avviso(n ? `Cerco il brano ${n}…` : 'Leggo le note…');
   try {
-    const r = await trovaBrano(n);
+    const r = unico ? [1, doc.numPages] : await trovaBrano(n);
     if (!r) return avviso(`Il brano ${n} non è in questo PDF. Controlla il numero.`, { errore: true });
-    avviso(`Leggo le note del brano ${n}…`);
+    avviso(`Leggo le note di ${cosa}…`);
     const pagine = [];
     for (let p = r[0]; p <= r[1]; p++) pagine.push(await doc.getPage(p));
     const lette = [];
@@ -100,17 +182,18 @@ async function apriBrano() {
     segui = new Inseguitore(eventi);
     corrente = -1;
     ui.fogli.scrollTo(0, 0);
-    localStorage.ultimoBrano = n;
+    if (n) localStorage.ultimoBrano = n;
     ui.ascolta.disabled = false;
     ui.ascolta.classList.toggle('primario', !audio);
     avviso(null);
     stato();
+    chiediSeSalvare();
     await disegna();
   } catch (e) {
     console.error(e);
-    avviso(`Non sono riuscito a leggere il brano ${n}. Riprova; se succede ancora, riapri il PDF.`, { errore: true, azione: 'Riprova', fai: apriBrano });
+    avviso(`Non sono riuscito a leggere ${cosa}. Riprova; se succede ancora, riapri il PDF.`, { errore: true, azioni: [{ testo: 'Riprova', fai: apriBrano }] });
   } finally {
-    ui.vai.disabled = false;
+    ui.vai.disabled = unico;
   }
 }
 ui.vai.onclick = apriBrano;
@@ -239,7 +322,7 @@ async function ascolta() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
   } catch {
-    return avviso('Senza microfono non posso seguirti. Su iPhone: Impostazioni › App › Safari › Microfono › Consenti, poi riprova.', { errore: true, azione: 'Riprova', fai: ascolta });
+    return avviso('Senza microfono non posso seguirti. Su iPhone: Impostazioni › App › Safari › Microfono › Consenti, poi riprova.', { errore: true, azioni: [{ testo: 'Riprova', fai: ascolta }] });
   }
   const ctx = new AudioContext();
   await ctx.resume();
@@ -286,3 +369,5 @@ document.addEventListener('visibilitychange', async () => {
   await audio.ctx.resume();
   audio.wake = await navigator.wakeLock?.request('screen').catch(() => null);
 });
+
+mostraPannello();

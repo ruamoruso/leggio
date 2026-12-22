@@ -19,14 +19,18 @@ console.log(`${eventi.length} attacchi, ${eventi.reduce((s, e) => s + e.note.len
 const PC = { Do: 0, Re: 2, Mi: 4, Fa: 5, Sol: 7, La: 9, Si: 11 };
 let ok = 0, tot = 0;
 pagine.forEach(({ glifi }, ip) => {
-  // sigle = parole nel font di testo sopra i pentagrammi; il bemolle delle sigle è un glifo Opus attaccato
-  const parole = [];
-  // il bemolle delle sigle è il glifo \x02 del font WtUtSerif (\x03 è un pezzo sovrapposto), il diesis è 'L'
-  for (const g of glifi.filter(g => /Times/.test(g.f) || (/UtSerif/.test(g.f) && /[\x02\x03L]/.test(g.c))).sort((p, q) => p.x - q.x)) {
-    const c = !/UtSerif/.test(g.f) ? g.c : g.c === '\x02' ? 'b' : g.c === 'L' ? '#' : '';
-    const w = parole.find(w => Math.abs(w.y - g.y) < 1 && Math.abs(g.x - w.xEnd) < 3);
-    if (w) { w.t += c; w.xEnd = g.x + g.w; } else parole.push({ t: c, x: g.x, y: g.y, xEnd: g.x + g.w });
+  // sigle = parole del font di testo in cui più parole hanno la forma di una sigla (Times in Sibelius, FreeSerif in MuseScore).
+  // In Sibelius il bemolle delle sigle è il glifo \x02 del font WtUtSerif (\x03 è un pezzo sovrapposto), il diesis è 'L'.
+  const SIGLA = /^(Do|Re|Mi|Fa|Sol|La|Si)[b#]?(m|maj|dim|aug|sus|add|\d|\+|\/(Do|Re|Mi|Fa|Sol|La|Si)[b#]?)*$/;
+  const per = {};
+  for (const g of glifi.filter(g => !/UtSerif/.test(g.f) || /[\x02\x03L]/.test(g.c)).sort((p, q) => p.x - q.x)) {
+    const pezzo = /UtSerif/.test(g.f);
+    const c = !pezzo ? g.c : g.c === '\x02' ? 'b' : g.c === 'L' ? '#' : '';
+    const tutte = Object.values(per).flat();
+    const w = (pezzo ? tutte : (per[g.f] ??= [])).find(w => Math.abs(w.y - g.y) < 1 && Math.abs(g.x - w.xEnd) < 3 && c.trim());
+    if (w) { w.t += c; w.xEnd = g.x + g.w; } else if (!pezzo && c.trim()) per[g.f].push({ t: c, x: g.x, y: g.y, xEnd: g.x + g.w });
   }
+  const parole = Object.values(per).sort((a, b) => b.filter(w => SIGLA.test(w.t)).length - a.filter(w => SIGLA.test(w.t)).length)[0]?.filter(w => SIGLA.test(w.t)) ?? [];
   for (const w of parole) {
     const m = w.t.match(/^(Do|Re|Mi|Fa|Sol|La|Si)([b#♭]?).*?(?:\/(Do|Re|Mi|Fa|Sol|La|Si)([b#♭]?))?$/);
     if (!m) continue;
