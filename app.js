@@ -8,9 +8,10 @@ const $ = s => document.querySelector(s);
 const ui = {
   file: $('#file'), numero: $('#numero'), vai: $('#vai'), ascolta: $('#ascolta'), ascoltaTesto: $('#ascolta-testo'),
   puntino: $('#puntino'), stato: $('#stato'), sens: $('#sens'), avviso: $('#avviso'), fogli: $('#fogli'), vuoto: $('#vuoto'),
+  meno: $('#meno'), piu: $('#piu'),
 };
 
-let doc = null, brano = null, segui = null, audio = null, corrente = -1, prima = 0, disegno = 0;
+let doc = null, brano = null, segui = null, audio = null, corrente = -1, disegno = 0;
 
 // ---------- avvisi e stato ----------
 function avviso(testo, { errore = false, azione, fai } = {}) {
@@ -91,14 +92,14 @@ async function apriBrano() {
     for (const pg of pagine) lette.push(await leggiPagina(pg, pdfjs.OPS));
     const eventi = analizza(lette);
     if (!eventi.length) return avviso('In queste pagine non trovo note leggibili. Serve un PDF impaginato al computer, non una scansione.', { errore: true });
-    // si volta all'inizio dell'ultima battuta di ogni pagina
-    const volta = pagine.map((_, ip) => {
-      const qui = eventi.filter(e => e.pagina === ip);
-      return eventi.indexOf(qui.find(e => e.battuta === qui.at(-1)?.battuta));
-    });
-    brano = { n, pagine, eventi, volta };
+    // all'ultima battuta di ogni riga si fa già vedere la riga dopo
+    const ultima = {}, volta = {}, fine = {};
+    eventi.forEach((e, j) => { ultima[e.sistema] = e.battuta; fine[e.sistema] = j; });
+    eventi.forEach((e, j) => { if (e.battuta === ultima[e.sistema]) volta[e.sistema] ??= j; });
+    brano = { n, pagine, eventi, volta, fine };
     segui = new Inseguitore(eventi);
-    corrente = -1; prima = 0;
+    corrente = -1;
+    ui.fogli.scrollTo(0, 0);
     localStorage.ultimoBrano = n;
     ui.ascolta.disabled = false;
     ui.ascolta.classList.toggle('primario', !audio);
@@ -115,34 +116,38 @@ async function apriBrano() {
 ui.vai.onclick = apriBrano;
 ui.numero.onkeydown = e => { if (e.key === 'Enter') { ui.numero.blur(); apriBrano(); } };
 
-// ---------- disegno delle pagine ----------
-const quante = () => (innerWidth > innerHeight * 1.1 && brano.pagine.length > 1 ? 2 : 1);
+// ---------- disegno: le righe di tutte le pagine una sotto l'altra, larghe quanto lo schermo per lo zoom ----------
+const ZOOM = [1, 1.25, 1.5, 2, 2.5];
+let zoom = +(localStorage.zoom ?? (innerWidth < 600 ? 1.5 : 1));
+const SOPRA = 16, SOTTO = 6; // margini in punti PDF sopra la riga (sigle) e sotto
 
 async function disegna() {
   const id = ++disegno;
-  const n = quante();
-  prima = Math.max(0, Math.min(prima, brano.pagine.length - n));
-  const W = ui.fogli.clientWidth, H = ui.fogli.clientHeight, gap = 6, dpr = devicePixelRatio || 1;
+  const W = ui.fogli.clientWidth, dpr = Math.min(devicePixelRatio || 1, 2); // ponytail: dpr max 2 per stare nei limiti dei canvas su iOS
   const fogli = [];
-  for (let ip = prima; ip < prima + n; ip++) {
-    const page = brano.pagine[ip], v1 = page.getViewport({ scale: 1 });
-    const scale = Math.min((W - gap * (n - 1)) / n / v1.width, H / v1.height);
-    const vp = page.getViewport({ scale });
+  brano.pagine.forEach((page, ip) => {
+    const ev = brano.eventi.filter(e => e.pagina === ip);
+    if (!ev.length) return;
+    const x0 = Math.min(...ev.map(e => e.sx0)), x1 = Math.max(...ev.map(e => e.sx1));
+    const y1 = Math.max(...ev.map(e => e.yTop)) + SOPRA, y0 = Math.min(...ev.map(e => e.yBot)) - SOTTO;
+    const s = W * zoom / (x1 - x0), v = page.view;
+    const vista = S => page.getViewport({ scale: S, offsetX: -(x0 - v[0]) * S, offsetY: -(v[3] - y1) * S });
     const div = document.createElement('div');
     div.className = 'foglio';
-    div.style.width = `${vp.width}px`; div.style.height = `${vp.height}px`;
-    div.ip = ip; div.vp = vp;
+    div.style.width = `${(x1 - x0) * s}px`; div.style.height = `${(y1 - y0) * s}px`;
+    div.ip = ip; div.vp = vista(s);
     const cv = document.createElement('canvas');
-    cv.width = Math.round(vp.width * dpr); cv.height = Math.round(vp.height * dpr);
+    cv.width = Math.round((x1 - x0) * s * dpr); cv.height = Math.round((y1 - y0) * s * dpr);
     const b = document.createElement('div'), a = document.createElement('div');
     b.className = 'battuta'; a.className = 'accordo';
     div.append(cv, b, a);
     div.onclick = ev => tocca(div, ev);
-    fogli.push([div, page.render({ canvasContext: cv.getContext('2d'), viewport: page.getViewport({ scale: scale * dpr }) }).promise]);
-  }
+    fogli.push([div, page.render({ canvasContext: cv.getContext('2d'), viewport: vista(s * dpr) }).promise]);
+  });
   if (id !== disegno) return;
   ui.fogli.replaceChildren(...fogli.map(f => f[0]));
   evidenzia();
+  inquadra(false);
   await Promise.all(fogli.map(f => f[1]));
 }
 
@@ -161,17 +166,52 @@ function evidenzia() {
   }
 }
 
-// la pagina da mostrare: quella dell'accordo corrente, ma all'ultima battuta già la successiva
+// scorre perché si veda la riga corrente. All'ultima battuta mostra anche la riga dopo, se le due entrano insieme;
+// se non entrano (schermo basso), passa alla riga dopo solo sull'ultimo accordo, per non nascondere quello che stai suonando.
+// Con lo zoom la riga è più larga dello schermo: segue anche in orizzontale, a scatti di mezzo schermo.
+function inquadra(morbido = true) {
+  const e = brano.eventi[corrente];
+  if (!e) return;
+  const fogli = [...ui.fogli.querySelectorAll('.foglio')];
+  const riga = ev => {
+    const div = fogli.find(d => d.ip === ev.pagina);
+    const [, t] = div.vp.convertToViewportPoint(0, ev.yTop + SOPRA), [, b] = div.vp.convertToViewportPoint(0, ev.yBot - SOTTO);
+    return { div, top: div.offsetTop + t, bot: div.offsetTop + b };
+  };
+  const H = ui.fogli.clientHeight, W = ui.fogli.clientWidth, qui = riga(e);
+  let top = qui.top;
+  const dopo = brano.eventi.find(x => x.sistema === e.sistema + 1);
+  if (!dopo) { if (corrente === brano.fine[e.sistema]) top = 0; } // ultimo accordo del brano: si torna all'inizio per la strofa dopo
+  else {
+    const r = riga(dopo), entrambe = r.bot - qui.top <= H;
+    if (entrambe && corrente >= brano.volta[e.sistema]) top = Math.max(qui.top, r.bot - H);
+    else if (!entrambe && corrente === brano.fine[e.sistema]) top = r.top;
+  }
+  let left = ui.fogli.scrollLeft;
+  if (ui.fogli.scrollWidth > W + 2) {
+    const x = qui.div.offsetLeft + qui.div.vp.convertToViewportPoint(e.x, 0)[0];
+    const primo = brano.eventi.findIndex(x => x.sistema === e.sistema) === corrente;
+    if (primo) left = 0;
+    else if (x < left + W * 0.1 || x > left + W * 0.65) left = x - W * 0.15;
+  }
+  ui.fogli.scrollTo({ top, left, behavior: morbido ? 'smooth' : 'instant' });
+}
+
 function vaiA(j) {
   corrente = j;
-  const e = brano.eventi[j];
-  let p = e.pagina;
-  if (j >= brano.volta[p]) p = p + 1 < brano.pagine.length ? p + 1 : 0;
-  const n = quante();
-  if (p < prima || p >= prima + n) { prima = n === 2 ? Math.min(p, brano.pagine.length - 2) : p; disegna(); }
-  else evidenzia();
+  evidenzia();
+  inquadra();
   stato();
 }
+
+function cambiaZoom(d) {
+  const i = Math.max(0, Math.min(ZOOM.length - 1, ZOOM.findIndex(z => z >= zoom) + d));
+  zoom = ZOOM[i];
+  localStorage.zoom = zoom;
+  if (brano) disegna();
+}
+ui.meno.onclick = () => cambiaZoom(-1);
+ui.piu.onclick = () => cambiaZoom(1);
 
 // tocco sullo spartito: riparti dall'accordo toccato
 function tocca(div, ev) {

@@ -65,7 +65,7 @@ const nomeNota = (d, alt) => NOMI[((d % 7) + 7) % 7] + (alt > 0 ? '#' : alt < 0 
 // Da più pagine lette a una sequenza di "attacchi": note che suonano insieme, con battuta e posizione.
 export function analizza(pagine) {
   const eventi = [];
-  let battuta = 1;
+  let battuta = 1, nSistema = 0;
   pagine.forEach(({ glifi, linee }, ip) => {
     const musica = glifi.filter(g => /Opus/.test(g.f));
     const sp = (musica.find(g => CHIAVI[g.c])?.s ?? 17) / 4; // spazio tra le righe del pentagramma
@@ -78,7 +78,7 @@ export function analizza(pagine) {
 
     // sistemi = parentesi graffe/quadre (° in alto, ¢ in basso); pentagramma isolato = sistema a sé
     const graffe = musica.filter(g => g.c === '°').map(t => ({ top: t.y, bot: musica.find(b => b.c === '¢' && Math.abs(b.x - t.x) < 1 && b.y < t.y)?.y ?? t.y }));
-    for (const p of penta) p.sis = graffe.find(s => p.yRef <= s.top + sp && p.yRef >= s.bot - sp) ?? { top: p.centro, bot: p.centro };
+    for (const p of penta) p.sis = graffe.find(s => p.yRef <= s.top + sp && p.yRef >= s.bot - sp) ?? { top: p.centro + 2 * sp, bot: p.centro - 2 * sp };
     const sistemi = [...new Set(penta.map(p => p.sis))].sort((a, b) => b.top - a.top);
 
     // armatura: alterazioni subito dopo la chiave
@@ -99,6 +99,10 @@ export function analizza(pagine) {
         .filter(l => Math.abs(l.y2 - l.y1 - 4 * sp) < 0.5 && pen.some(p => Math.abs((l.y1 + l.y2) / 2 - p.centro) < 0.5))
         .map(l => Math.round(l.x)))].sort((a, b) => a - b);
       const qui = teste.filter(t => pen.includes(t.p)).sort((a, b) => a.x - b.x);
+      if (!qui.length) continue;
+      // estensione orizzontale della riga: dalla graffa/chiave all'ultima stanghetta
+      const sx0 = Math.min(...pen.map(p => p.x)) - 3 * sp, sx1 = Math.max(qui.at(-1).x + 3 * sp, ...stanghette) + sp / 2;
+      nSistema++;
 
       // alterazioni: valgono fino alla stanghetta, per quella nota in quel pentagramma
       const mem = new Map();
@@ -126,7 +130,7 @@ export function analizza(pagine) {
           // confini della battuta, per evidenziarla
           bx0: Math.max(qui[0].x - sp, ...stanghette.filter(s => s < g[0].x)),
           bx1: Math.min(qui.at(-1).x + 3 * sp, ...stanghette.filter(s => s > g[0].x)),
-          yTop: sis.top + sp, yBot: sis.bot - sp,
+          yTop: sis.top + sp, yBot: sis.bot - sp, sistema: nSistema, sx0, sx1,
           note, nomi: g.sort((a, b) => a.midi - b.midi).map(t => nomeNota(t.d, t.alt)),
           teste: g.map(t => ({ x: t.x, y: t.y, nome: nomeNota(t.d, t.alt) })),
         });
