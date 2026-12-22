@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#1C1A17">
+<title>Leggio</title>
+<style>
+  :root {
+    --leggio: #1C1A17;          /* cornice: scura e calda, come un leggio */
+    --piano: #2A2723;           /* pulsanti e campi: piano appena più chiaro */
+    --testo: #EDE8E0;
+    --tenue: #A8A196;
+    --ambra: #E8A33D;           /* unico colore: dove sei adesso, e il pulsante Ascolta */
+    --ambra-velo: rgba(232, 163, 61, .16);
+    --carta: #FFFFFF;
+    --errore: #F07A5E;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    --r: 8px;
+    --stretto: 6px;
+    --largo: 20px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--leggio); color: var(--testo); font: 15px/1.35 var(--font); -webkit-text-size-adjust: 100%; }
+  body { display: flex; flex-direction: column; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+
+  header { display: flex; align-items: center; gap: var(--stretto); height: 44px; padding: 0 var(--stretto); flex: none; }
+  .riga2 { display: flex; align-items: center; gap: var(--stretto); height: 24px; padding: 0 10px; color: var(--tenue); font-size: 13px; flex: none; }
+  .riga2 #stato { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .riga2 strong { color: var(--testo); font-weight: 600; }
+  .riga2 label { display: flex; align-items: center; gap: var(--stretto); }
+  .riga2 input[type=range] { width: 84px; accent-color: var(--tenue); }
+
+  button, .btn, input[type=number] {
+    height: 34px; border: 0; border-radius: var(--r); background: var(--piano); color: var(--testo);
+    font: 500 15px var(--font); padding: 0 12px; display: inline-flex; align-items: center; gap: var(--stretto); cursor: pointer;
+  }
+  input[type=number] { width: 64px; padding: 0 8px; text-align: center; cursor: text; }
+  button:disabled { opacity: .4; cursor: default; }
+  :is(button, .btn, input):focus-visible { outline: 2px solid var(--ambra); outline-offset: 2px; }
+  #ascolta { margin-left: auto; }
+  #ascolta.primario { background: var(--ambra); color: var(--leggio); font-weight: 650; }
+  #puntino { width: 10px; height: 10px; border-radius: 50%; background: currentColor; opacity: .5; transition: transform .12s; }
+  #ascolta.attivo #puntino { opacity: 1; background: var(--errore); }
+  #puntino.colpo { transform: scale(1.7); }
+
+  #avviso { margin: 0 var(--stretto) var(--stretto); padding: 10px 12px; border-radius: var(--r); background: var(--piano); display: flex; gap: var(--stretto); align-items: center; flex: none; }
+  #avviso.errore { color: var(--errore); }
+  #avviso p { margin: 0; flex: 1; }
+
+  main { flex: 1; min-height: 0; display: flex; justify-content: center; align-items: flex-start; gap: var(--stretto); padding: 0 0 env(safe-area-inset-bottom); overflow: hidden; }
+  .foglio { position: relative; background: var(--carta); touch-action: manipulation; flex: none; }
+  .foglio canvas { display: block; width: 100%; height: 100%; }
+  .foglio div { position: absolute; pointer-events: none; mix-blend-mode: multiply; }
+  .battuta { background: var(--ambra-velo); }
+  .accordo { background: var(--ambra); opacity: .6; border-radius: 3px; }
+
+  #vuoto { margin: auto; max-width: 30em; padding: var(--largo); text-align: center; color: var(--tenue); }
+  #vuoto h1 { color: var(--testo); font-size: 22px; font-weight: 650; margin: 0 0 var(--stretto); }
+  #vuoto p { margin: 0 0 var(--largo); }
+  #vuoto .btn { background: var(--ambra); color: var(--leggio); font-weight: 650; height: 44px; padding: 0 20px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <header>
+    <label class="btn" for="file">Apri PDF</label>
+    <input id="file" type="file" accept="application/pdf" hidden>
+    <input id="numero" type="number" inputmode="numeric" min="1" max="999" placeholder="n°" aria-label="Numero del brano" disabled>
+    <button id="vai" disabled>Vai</button>
+    <button id="ascolta" disabled><span id="puntino"></span><span id="ascolta-testo">Ascolta</span></button>
+  </header>
+  <div class="riga2">
+    <span id="stato">Nessun PDF aperto</span>
+    <label>Sensibilità <input id="sens" type="range" min="0.5" max="2" step="0.1" value="1"></label>
+  </div>
+  <div id="avviso" hidden><p></p><button hidden></button></div>
+  <main id="fogli">
+    <div id="vuoto">
+      <h1>Apri lo spartito</h1>
+      <p>Scegli un PDF di spartiti impaginato al computer (non una scansione). Poi scrivi il numero del brano.</p>
+      <label class="btn" for="file">Apri PDF</label>
+    </div>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
